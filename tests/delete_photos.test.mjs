@@ -30,7 +30,8 @@ function createMockEnvironment({
   ignoreClickIndices = [],
   ignoreDeselectIndices = [],
   throwOnDeleteClick = false,
-  closeModalOnEscape = false
+  closeModalOnEscape = false,
+  disconnectDelayMs = 0
 } = {}) {
   const logs = [];
   const preSelectedSet = new Set(preSelectedIndices);
@@ -71,7 +72,8 @@ function createMockEnvironment({
     escapeDispatches: 0,
     preExistingModalClicks: 0,
     deletedPhotoCount: 0,
-    confirmPrompts: 0
+    confirmPrompts: 0,
+    lingeringDeleted: []
   };
 
   const currentCheckboxes = () => state.remainingBatches[0] ?? [];
@@ -146,13 +148,27 @@ function createMockEnvironment({
       }
       const current = currentCheckboxes();
       const remaining = [];
+      const deleted = [];
       for (const cb of current) {
         if (cb.checked) {
-          cb.connected = false;
+          if (disconnectDelayMs > 0) {
+            deleted.push(cb);
+          } else {
+            cb.connected = false;
+          }
           state.deletedPhotoCount += 1;
         } else {
           remaining.push(cb);
         }
+      }
+      if (disconnectDelayMs > 0 && deleted.length > 0) {
+        state.lingeringDeleted.push(...deleted);
+        setTimeout(() => {
+          for (const cb of deleted) {
+            cb.connected = false;
+          }
+          state.lingeringDeleted = state.lingeringDeleted.filter((cb) => cb.isConnected);
+        }, disconnectDelayMs);
       }
       if (remaining.length > 0) {
         state.remainingBatches[0] = remaining;
@@ -173,7 +189,7 @@ function createMockEnvironment({
   const document = {
     querySelectorAll(selector) {
       if (selector === ".ckGgle") {
-        return currentCheckboxes().filter((cb) => cb.isConnected);
+        return [...state.lingeringDeleted, ...currentCheckboxes()].filter((cb) => cb.isConnected);
       }
       if (selector === 'div[aria-modal="true"]') {
         return [
@@ -365,6 +381,7 @@ test("deselects batch and bails out after maxFailures when delete button is miss
     requireConfirm: false,
     pollIntervalMs: 5,
     waitTimeoutMs: 15,
+    deleteButtonTimeoutMs: 15,
     maxFailures: 2
   });
   const env = createMockEnvironment({
@@ -474,6 +491,7 @@ test("does not match wildcard Delete buttons when exact Delete selectors are abs
     requireConfirm: false,
     pollIntervalMs: 5,
     waitTimeoutMs: 15,
+    deleteButtonTimeoutMs: 15,
     maxFailures: 1
   });
   const env = createMockEnvironment({
@@ -614,6 +632,7 @@ test("aborts if a failed batch leaves checkboxes selected before next batch", as
     requireConfirm: false,
     pollIntervalMs: 5,
     waitTimeoutMs: 15,
+    deleteButtonTimeoutMs: 15,
     maxFailures: 3
   });
   const env = createMockEnvironment({
@@ -651,6 +670,49 @@ test("dismisses confirmation modal via Escape when cancel button is absent", asy
   assert.equal(env.state.escapeDispatches, 1);
   assert.equal(env.state.modalOpen, false);
   assert.equal(env.state.remainingBatches[0].every((cb) => !cb.checked), true);
+});
+
+test("uses deleteButtonTimeoutMs independently of waitTimeoutMs", async () => {
+  const source = patchConfig(await fs.readFile(scriptPath, "utf8"), {
+    requireConfirm: false,
+    pollIntervalMs: 5,
+    waitTimeoutMs: 500,
+    deleteButtonTimeoutMs: 15,
+    maxFailures: 2
+  });
+  const env = createMockEnvironment({
+    batches: [2],
+    hasDeleteButton: false
+  });
+
+  const startedAt = Date.now();
+  await Promise.resolve(vm.runInContext(source, env.context));
+  const elapsedMs = Date.now() - startedAt;
+
+  assert.equal(env.state.deletedPhotoCount, 0);
+  assert.ok(elapsedMs < 400, `Expected deleteButtonTimeoutMs to bail quickly, took ${elapsedMs}ms`);
+  assert.ok(env.logs.some(([level, msg]) => level === "error" && msg.includes("2 consecutive failures")));
+});
+
+test("waits briefly for checked count to clear between batches before aborting", async () => {
+  const source = patchConfig(await fs.readFile(scriptPath, "utf8"), {
+    batchSize: 2,
+    requireConfirm: false,
+    pollIntervalMs: 5,
+    waitTimeoutMs: 200,
+    deleteButtonTimeoutMs: 100,
+    postDeleteDelayMs: 5
+  });
+  const env = createMockEnvironment({
+    batches: [4],
+    disconnectDelayMs: 30
+  });
+
+  await Promise.resolve(vm.runInContext(source, env.context));
+
+  assert.equal(env.state.deletedPhotoCount, 4);
+  assert.equal(env.state.confirmButtonClicks, 2);
+  assert.ok(env.logs.some(([level, msg]) => level === "log" && msg.includes("[SUCCESS]")));
 });
 
 test("generated bookmarklet is valid and stays in sync", async () => {

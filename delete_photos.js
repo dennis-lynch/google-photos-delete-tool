@@ -11,9 +11,10 @@
         dryRun: false,
         // Ask for confirmation before deleting the first batch.
         requireConfirm: true,
-        // Polling interval and timeout (in milliseconds) while waiting for UI elements.
+        // Polling interval and timeouts (in milliseconds) while waiting for UI elements.
         pollIntervalMs: 250,
         waitTimeoutMs: 20000,
+        deleteButtonTimeoutMs: 5000,
         // Short pause after each batch so the Google Photos grid can settle.
         postDeleteDelayMs: 500,
         // Bail out after this many consecutive failed batches.
@@ -222,6 +223,25 @@
 
         try {
             while (!stopped && deletedCount < maxCount && consecutiveFailures < CONFIG.maxFailures) {
+                if (countCheckedCheckboxes() > 0) {
+                    await waitFor(
+                        () => countCheckedCheckboxes() === 0,
+                        Math.min(2000, CONFIG.waitTimeoutMs)
+                    );
+                    if (stopped) {
+                        break;
+                    }
+                    const leftoverSelected = countCheckedCheckboxes();
+                    if (leftoverSelected > 0) {
+                        console.error(
+                            `[ERROR] Found ${leftoverSelected} selected photo(s) before starting the next batch; ` +
+                            "stopping to avoid deleting or counting unintended items."
+                        );
+                        aborted = true;
+                        break;
+                    }
+                }
+
                 const checkboxes = await waitFor(() => {
                     const found = queryAllFirst(ELEMENT_SELECTORS.checkboxes)
                         .filter((el) => el.getAttribute("aria-checked") !== "true");
@@ -238,16 +258,6 @@
                     } else {
                         console.log("[INFO] No more images to delete.");
                     }
-                    break;
-                }
-
-                const leftoverSelected = countCheckedCheckboxes();
-                if (leftoverSelected > 0) {
-                    console.error(
-                        `[ERROR] Found ${leftoverSelected} selected photo(s) before starting the next batch; ` +
-                        "stopping to avoid deleting or counting unintended items."
-                    );
-                    aborted = true;
                     break;
                 }
 
@@ -278,7 +288,10 @@
                     continue;
                 }
 
-                const deleteButton = await waitFor(() => queryFirst(ELEMENT_SELECTORS.deleteButtons));
+                const deleteButton = await waitFor(
+                    () => queryFirst(ELEMENT_SELECTORS.deleteButtons),
+                    CONFIG.deleteButtonTimeoutMs
+                );
                 if (stopped) {
                     deselectBatch(batch);
                     break;

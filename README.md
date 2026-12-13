@@ -65,7 +65,7 @@ _Note: Once signed in, you should see your photo grid._
    - `batchSize`: maximum number of photos selected and deleted per batch (default `200`).
    - `dryRun`: set to `true` to select and preview the first batch without deleting anything.
    - `requireConfirm`: `true` by default; prompts with a confirmation dialog before deleting.
-   - `pollIntervalMs` / `waitTimeoutMs` / `postDeleteDelayMs`: polling and settle timings in milliseconds.
+   - `pollIntervalMs` / `waitTimeoutMs` / `deleteButtonTimeoutMs` / `postDeleteDelayMs`: polling and settle timings in milliseconds.
    - `maxFailures`: stops automatically after this many consecutive failed batches (default `3`).
 
 7) Press **Enter** to start. Confirm the prompt (if `requireConfirm` is `true`) and leave the tab visible while it runs.
@@ -90,7 +90,7 @@ _Note: Once signed in, you should see your photo grid._
 # Debugging & FAQs
 
 1) **The script stops with `[ERROR] Delete button not found` or `Confirmation button not found`.**
-   - On a slow connection, increase `CONFIG.waitTimeoutMs` (default `20000`) and `CONFIG.postDeleteDelayMs` (default `500`) in [delete_photos.js](delete_photos.js).
+   - On a slow connection or device, increase `CONFIG.waitTimeoutMs` (default `20000`), `CONFIG.deleteButtonTimeoutMs` (default `5000`), and `CONFIG.postDeleteDelayMs` (default `500`) in [delete_photos.js](delete_photos.js).
    - Google Photos periodically updates its DOM classes/attributes. If selectors break, check and update `ELEMENT_SELECTORS` at the top of [delete_photos.js](delete_photos.js).
 
 2) **It checks and unchecks photos, or stops early.**
