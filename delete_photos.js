@@ -5,6 +5,8 @@
     const CONFIG = {
         // Maximum number of photos to delete (use Infinity for all photos).
         maxImageCount: Infinity,
+        // Maximum number of photos to delete per batch.
+        batchSize: 200,
         // Set to true to preview selections on the first batch without deleting anything.
         dryRun: false,
         // Ask for confirmation before deleting the first batch.
@@ -26,13 +28,24 @@
         deleteButtons: [
             "div[data-delete-origin] button",
             'button[aria-label="Delete"]',
-            'button[aria-label*="Delete"]'
+            'button[aria-label="Move to trash"]'
         ],
         confirmationButtons: [
             'div[aria-modal="true"] > div > div > div > button:nth-of-type(2)',
             'div[aria-modal="true"] button:nth-of-type(2)'
+        ],
+        cancelButtons: [
+            'div[aria-modal="true"] > div > div > div > button:nth-of-type(1)',
+            'div[aria-modal="true"] button:nth-of-type(1)'
         ]
     };
+
+    const BLOCKED_PATH_PATTERN = /^(?:\/u\/\d+)?\/(?:trash|bin|lockedfolder)(?:\/|$)/i;
+    const pathname = typeof window.location?.pathname === "string" ? window.location.pathname : "";
+    if (BLOCKED_PATH_PATTERN.test(pathname)) {
+        console.error(`[ERROR] Refusing to run on "${pathname}" because deletions here are permanent and cannot be recovered from Trash.`);
+        return;
+    }
 
     const RUNNING_FLAG = "__googlePhotosDeleterRunning";
     if (window[RUNNING_FLAG]) {
@@ -47,6 +60,13 @@
         return;
     }
 
+    const batchSize = CONFIG.batchSize;
+    const isValidBatchSize = batchSize === Infinity || (typeof batchSize === "number" && Number.isInteger(batchSize) && batchSize > 0);
+    if (!isValidBatchSize) {
+        console.error("[ERROR] Invalid CONFIG.batchSize:", batchSize, "- expected Infinity or a positive integer.");
+        return;
+    }
+
     if (maxCount === 0) {
         console.log("[INFO] CONFIG.maxImageCount is 0. Nothing to delete.");
         return;
@@ -56,8 +76,8 @@
 
     if (!CONFIG.dryRun && CONFIG.requireConfirm && typeof window.confirm === "function") {
         const message = maxCount === Infinity
-            ? "Move ALL visible Google Photos to Trash? You can still recover them from Trash for ~60 days."
-            : `Move up to ${maxCount} Google Photos to Trash? You can still recover them from Trash for ~60 days.`;
+            ? "Delete ALL visible Google Photos? Library items typically move to Trash (retained for ~30-60 days depending on Google Photos rules), while items in Trash or Locked Folder are deleted permanently."
+            : `Delete up to ${maxCount} Google Photos? Library items typically move to Trash (retained for ~30-60 days depending on Google Photos rules), while items in Trash or Locked Folder are deleted permanently.`;
         if (!window.confirm(message)) {
             console.log("[INFO] Deletion cancelled by user.");
             return;
@@ -93,9 +113,9 @@
         return [];
     };
 
-    const waitFor = async (predicate, timeoutMs = CONFIG.waitTimeoutMs) => {
+    const waitFor = async (predicate, timeoutMs = CONFIG.waitTimeoutMs, { ignoreStop = false } = {}) => {
         const deadline = Date.now() + timeoutMs;
-        while (!stopped) {
+        while (ignoreStop || !stopped) {
             const value = predicate();
             if (value) {
                 return value;
@@ -108,17 +128,99 @@
         return null;
     };
 
+    const getOpenModals = () =>
+        Array.from(document.querySelectorAll('div[aria-modal="true"]'))
+            .filter((modal) => modal.getAttribute?.("aria-hidden") !== "true");
+
+    const findButtonInNewModal = (selectors, preExistingModals) => {
+        const openModals = getOpenModals();
+        for (const selector of selectors) {
+            const matches = Array.from(document.querySelectorAll(selector));
+            for (const button of matches) {
+                if (button.disabled) {
+                    continue;
+                }
+                const modal = button.closest?.('div[aria-modal="true"]');
+                if (modal) {
+                    if (!preExistingModals.has(modal) && modal.getAttribute?.("aria-hidden") !== "true") {
+                        return button;
+                    }
+                } else if (preExistingModals.size === 0) {
+                    return button;
+                }
+            }
+
+            // Minimal mock fallback when querySelectorAll doesn't track modal elements.
+            if (matches.length === 0 && openModals.length === 0 && preExistingModals.size === 0) {
+                const fallback = document.querySelector(selector);
+                if (fallback && !fallback.disabled) {
+                    return fallback;
+                }
+            }
+        }
+        return null;
+    };
+
+    const isConfirmationOpen = (preExistingModals) => {
+        const hasNewModal = getOpenModals().some((modal) => !preExistingModals.has(modal));
+        if (hasNewModal) {
+            return true;
+        }
+        return Boolean(findButtonInNewModal(ELEMENT_SELECTORS.confirmationButtons, preExistingModals));
+    };
+
+    const dismissModal = async (preExistingModals) => {
+        if (!isConfirmationOpen(preExistingModals)) {
+            return true;
+        }
+
+        const cancelButton = findButtonInNewModal(ELEMENT_SELECTORS.cancelButtons, preExistingModals);
+        if (cancelButton) {
+            cancelButton.click();
+            const closed = await waitFor(
+                () => !isConfirmationOpen(preExistingModals),
+                Math.min(2000, CONFIG.waitTimeoutMs),
+                { ignoreStop: true }
+            );
+            if (closed) {
+                return true;
+            }
+        }
+
+        if (typeof KeyboardEvent === "function") {
+            const target = getOpenModals().find((modal) => !preExistingModals.has(modal)) || document;
+            target.dispatchEvent?.(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
+            const closed = await waitFor(
+                () => !isConfirmationOpen(preExistingModals),
+                Math.min(2000, CONFIG.waitTimeoutMs),
+                { ignoreStop: true }
+            );
+            if (closed) {
+                return true;
+            }
+        }
+
+        return !isConfirmationOpen(preExistingModals);
+    };
+
     const deselectBatch = (batch) => {
         for (const checkbox of batch) {
-            if (checkbox.isConnected && checkbox.getAttribute("aria-checked") !== "false") {
+            if (checkbox.isConnected && checkbox.getAttribute("aria-checked") === "true") {
                 checkbox.click();
             }
         }
     };
 
+    const countCheckedCheckboxes = () =>
+        queryAllFirst(ELEMENT_SELECTORS.checkboxes)
+            .filter((el) => el.getAttribute("aria-checked") === "true")
+            .length;
+
     const run = async () => {
         let deletedCount = 0;
         let consecutiveFailures = 0;
+        let aborted = false;
+        let unexpectedError = null;
 
         console.log(`[INFO] Starting${CONFIG.dryRun ? " [DRY-RUN]" : ""}. Target: ${targetLabel}. Call window.stopDeleting() to stop.`);
 
@@ -135,15 +237,39 @@
                 }
 
                 if (!checkboxes) {
-                    console.log("[INFO] No more images to delete.");
+                    if (deletedCount === 0) {
+                        console.log(`[INFO] No images found to delete (checked selectors: ${ELEMENT_SELECTORS.checkboxes.join(", ")}).`);
+                    } else {
+                        console.log("[INFO] No more images to delete.");
+                    }
                     break;
                 }
 
                 const remaining = maxCount === Infinity ? checkboxes.length : maxCount - deletedCount;
-                const batch = checkboxes.slice(0, remaining);
+                const batchLimit = Math.min(remaining, batchSize);
+                const batch = checkboxes.slice(0, batchLimit);
 
+                let attemptedSelections = 0;
                 for (const checkbox of batch) {
-                    checkbox.click();
+                    if (stopped) {
+                        break;
+                    }
+                    if (checkbox.isConnected && checkbox.getAttribute("aria-checked") !== "true") {
+                        checkbox.click();
+                        attemptedSelections += 1;
+                    }
+                }
+
+                if (stopped) {
+                    deselectBatch(batch);
+                    break;
+                }
+
+                if (attemptedSelections === 0) {
+                    consecutiveFailures += 1;
+                    console.error(`[ERROR] All ${batch.length} candidate checkboxes detached before selection (failure ${consecutiveFailures}/${CONFIG.maxFailures}).`);
+                    await sleep(CONFIG.pollIntervalMs);
+                    continue;
                 }
 
                 const deleteButton = await waitFor(() => queryFirst(ELEMENT_SELECTORS.deleteButtons));
@@ -154,28 +280,50 @@
 
                 if (!deleteButton) {
                     consecutiveFailures += 1;
-                    console.error(`[ERROR] Delete button not found (failure ${consecutiveFailures}/${CONFIG.maxFailures}).`);
+                    console.error(
+                        `[ERROR] Delete button not found (failure ${consecutiveFailures}/${CONFIG.maxFailures}; ` +
+                        `checked=${countCheckedCheckboxes()}, tried=${ELEMENT_SELECTORS.deleteButtons.join(", ")}).`
+                    );
                     deselectBatch(batch);
                     await sleep(CONFIG.pollIntervalMs);
                     continue;
                 }
 
+                const selectedInGrid = countCheckedCheckboxes();
+                const batchCount = selectedInGrid > 0 ? selectedInGrid : attemptedSelections;
+
                 if (CONFIG.dryRun) {
-                    console.log(`[DRY-RUN] Selected ${batch.length} photos and located Delete button. Skipping deletion.`);
+                    console.log(`[DRY-RUN] Selected ${batchCount} photos and located Delete button. Skipping deletion.`);
                     deselectBatch(batch);
                     break;
                 }
 
+                const preExistingModals = new Set(getOpenModals());
                 deleteButton.click();
 
-                const confirmButton = await waitFor(() => queryFirst(ELEMENT_SELECTORS.confirmationButtons));
+                const confirmButton = await waitFor(() => findButtonInNewModal(ELEMENT_SELECTORS.confirmationButtons, preExistingModals));
                 if (stopped) {
+                    const closed = await dismissModal(preExistingModals);
+                    if (closed) {
+                        deselectBatch(batch);
+                    } else {
+                        console.error("[ERROR] Could not close confirmation dialog while stopping; leaving selection unchanged.");
+                    }
                     break;
                 }
 
                 if (!confirmButton) {
                     consecutiveFailures += 1;
-                    console.error(`[ERROR] Confirmation button not found (failure ${consecutiveFailures}/${CONFIG.maxFailures}).`);
+                    console.error(
+                        `[ERROR] Confirmation button not found (failure ${consecutiveFailures}/${CONFIG.maxFailures}; ` +
+                        `openModals=${getOpenModals().length}, tried=${ELEMENT_SELECTORS.confirmationButtons.join(", ")}).`
+                    );
+                    const closed = await dismissModal(preExistingModals);
+                    if (!closed) {
+                        console.error("[ERROR] Confirmation dialog stayed open without a confirm button; stopping to avoid corrupted state.");
+                        aborted = true;
+                        break;
+                    }
                     deselectBatch(batch);
                     await sleep(CONFIG.pollIntervalMs);
                     continue;
@@ -183,19 +331,28 @@
 
                 confirmButton.click();
 
-                // Wait for the confirmation dialog and selection toolbar to close before starting the next batch.
-                const modalClosed = await waitFor(() => !queryFirst(ELEMENT_SELECTORS.confirmationButtons));
-                if (!modalClosed && !stopped) {
-                    consecutiveFailures += 1;
-                    console.error(`[ERROR] Confirmation dialog did not close in time (failure ${consecutiveFailures}/${CONFIG.maxFailures}).`);
-                    continue;
+                // Finish tracking the in-flight confirmation dialog even if stopDeleting() is called mid-step.
+                const modalClosed = await waitFor(
+                    () => !isConfirmationOpen(preExistingModals),
+                    CONFIG.waitTimeoutMs,
+                    { ignoreStop: true }
+                );
+                if (!modalClosed) {
+                    console.error("[ERROR] Confirmation dialog did not close in time after clicking Confirm; stopping to avoid miscounting or double-deleting.");
+                    await dismissModal(preExistingModals);
+                    aborted = true;
+                    break;
                 }
 
-                await waitFor(() => !queryFirst(ELEMENT_SELECTORS.deleteButtons), Math.min(5000, CONFIG.waitTimeoutMs));
+                await waitFor(
+                    () => !queryFirst(ELEMENT_SELECTORS.deleteButtons),
+                    Math.min(5000, CONFIG.waitTimeoutMs),
+                    { ignoreStop: true }
+                );
 
-                deletedCount += batch.length;
+                deletedCount += batchCount;
                 consecutiveFailures = 0;
-                console.log(`[INFO] ${deletedCount}/${targetLabel} moved to Trash.`);
+                console.log(`[INFO] ${deletedCount}/${targetLabel} deleted.`);
 
                 if (deletedCount < maxCount && !stopped) {
                     await sleep(CONFIG.postDeleteDelayMs);
@@ -205,10 +362,20 @@
             if (consecutiveFailures >= CONFIG.maxFailures) {
                 console.error(`[ERROR] Stopped after ${CONFIG.maxFailures} consecutive failures.`);
             }
+        } catch (error) {
+            unexpectedError = error;
+            console.error("[ERROR] Unexpected error while deleting photos:", error);
         } finally {
             window[RUNNING_FLAG] = false;
             delete window.stopDeleting;
-            console.log(`[SUCCESS] Tool exited. Total moved to Trash: ${deletedCount}.`);
+
+            if (unexpectedError || aborted || consecutiveFailures >= CONFIG.maxFailures) {
+                console.error(`[ERROR] Tool exited with errors. Total deleted: ${deletedCount}.`);
+            } else if (stopped) {
+                console.log(`[INFO] Tool stopped by user. Total deleted: ${deletedCount}.`);
+            } else {
+                console.log(`[SUCCESS] Tool exited. Total deleted: ${deletedCount}.`);
+            }
         }
     };
 

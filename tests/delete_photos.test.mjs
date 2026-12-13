@@ -15,14 +15,21 @@ const bookmarkletPath = path.join(rootDir, "delete_photos.bookmarklet.js");
  */
 function createMockEnvironment({
   batches = [],
+  pathname = "/",
   hasDeleteButton = true,
   useFallbackDeleteButton = false,
   putFallbackFirstInDom = false,
+  onlyWrongDeleteButtons = false,
   hasConfirmButton = true,
+  hasPreExistingModal = false,
+  openModalWithoutConfirm = false,
   confirmDialogResult = true,
-  keepModalOpen = false
+  keepModalOpen = false,
+  ignoreClickIndices = [],
+  throwOnDeleteClick = false
 } = {}) {
   const logs = [];
+  const ignoredSet = new Set(ignoreClickIndices);
   const state = {
     remainingBatches: batches.map((count) =>
       Array.from({ length: count }, (_, idx) => ({
@@ -39,6 +46,10 @@ function createMockEnvironment({
           return null;
         },
         click() {
+          if (ignoredSet.has(idx)) {
+            ignoredSet.delete(idx);
+            return;
+          }
           this.checked = !this.checked;
         }
       }))
@@ -46,23 +57,65 @@ function createMockEnvironment({
     modalOpen: false,
     deleteButtonClicks: 0,
     confirmButtonClicks: 0,
+    cancelButtonClicks: 0,
+    preExistingModalClicks: 0,
     deletedPhotoCount: 0,
     confirmPrompts: 0
   };
 
   const currentCheckboxes = () => state.remainingBatches[0] ?? [];
 
+  const preExistingModal = {
+    id: "pre-existing-modal",
+    getAttribute() {
+      return null;
+    }
+  };
+  const deleteModal = {
+    id: "delete-modal",
+    getAttribute() {
+      return null;
+    }
+  };
+
   const createDeleteBtn = (kind) => ({
     kind,
     click() {
+      if (throwOnDeleteClick) {
+        throw new Error("Simulated DOM failure");
+      }
       state.deleteButtonClicks += 1;
-      if (hasConfirmButton) {
+      if (hasConfirmButton || openModalWithoutConfirm) {
         state.modalOpen = true;
       }
     }
   });
 
+  const preExistingConfirmBtn = {
+    closest(selector) {
+      return selector === 'div[aria-modal="true"]' ? preExistingModal : null;
+    },
+    click() {
+      state.preExistingModalClicks += 1;
+    }
+  };
+
+  const cancelBtn = {
+    closest(selector) {
+      return selector === 'div[aria-modal="true"]' ? deleteModal : null;
+    },
+    click() {
+      state.cancelButtonClicks += 1;
+      if (!keepModalOpen) {
+        state.modalOpen = false;
+      }
+    }
+  };
+
   const confirmBtn = {
+    closest(selector) {
+      return selector === 'div[aria-modal="true"]' ? deleteModal : null;
+    },
     click() {
       state.confirmButtonClicks += 1;
       if (!keepModalOpen) {
@@ -86,10 +139,33 @@ function createMockEnvironment({
     }
   };
 
+  const isConfirmSelector = (selector) =>
+    selector === 'div[aria-modal="true"] > div > div > div > button:nth-of-type(2)' ||
+    selector === 'div[aria-modal="true"] button:nth-of-type(2)';
+
+  const isCancelSelector = (selector) =>
+    selector === 'div[aria-modal="true"] > div > div > div > button:nth-of-type(1)' ||
+    selector === 'div[aria-modal="true"] button:nth-of-type(1)';
+
   const document = {
     querySelectorAll(selector) {
       if (selector === ".ckGgle") {
         return currentCheckboxes().filter((cb) => cb.isConnected);
+      }
+      if (selector === 'div[aria-modal="true"]') {
+        return [
+          ...(hasPreExistingModal ? [preExistingModal] : []),
+          ...(state.modalOpen ? [deleteModal] : [])
+        ];
+      }
+      if (isConfirmSelector(selector)) {
+        return [
+          ...(hasPreExistingModal ? [preExistingConfirmBtn] : []),
+          ...(state.modalOpen && hasConfirmButton ? [confirmBtn] : [])
+        ];
+      }
+      if (isCancelSelector(selector)) {
+        return state.modalOpen ? [cancelBtn] : [];
       }
       return [];
     },
@@ -97,14 +173,14 @@ function createMockEnvironment({
       const anyChecked = currentCheckboxes().some((cb) => cb.checked);
 
       if (selector === "div[data-delete-origin] button") {
-        if (!anyChecked || !hasDeleteButton || useFallbackDeleteButton) {
+        if (!anyChecked || !hasDeleteButton || useFallbackDeleteButton || onlyWrongDeleteButtons) {
           return null;
         }
         return createDeleteBtn("languageAgnostic");
       }
 
-      if (selector === 'button[aria-label="Delete"]' || selector === 'button[aria-label*="Delete"]') {
-        if (!anyChecked || !hasDeleteButton) {
+      if (selector === 'button[aria-label="Delete"]') {
+        if (!anyChecked || !hasDeleteButton || onlyWrongDeleteButtons) {
           return null;
         }
         if (useFallbackDeleteButton || putFallbackFirstInDom) {
@@ -113,11 +189,19 @@ function createMockEnvironment({
         return null;
       }
 
-      if (
-        selector === 'div[aria-modal="true"] > div > div > div > button:nth-of-type(2)' ||
-        selector === 'div[aria-modal="true"] button:nth-of-type(2)'
-      ) {
-        return state.modalOpen ? confirmBtn : null;
+      if (selector === 'button[aria-label*="Delete"]' && onlyWrongDeleteButtons) {
+        return createDeleteBtn("wrongWildcardMatch");
+      }
+
+      if (isConfirmSelector(selector)) {
+        if (hasPreExistingModal) {
+          return preExistingConfirmBtn;
+        }
+        return state.modalOpen && hasConfirmButton ? confirmBtn : null;
+      }
+
+      if (isCancelSelector(selector)) {
+        return state.modalOpen ? cancelBtn : null;
       }
 
       return null;
@@ -125,6 +209,7 @@ function createMockEnvironment({
   };
 
   const windowObj = {
+    location: { pathname },
     confirm() {
       state.confirmPrompts += 1;
       return confirmDialogResult;
@@ -145,6 +230,7 @@ function createMockEnvironment({
     Promise,
     Array,
     Number,
+    Set,
     Infinity
   });
 
@@ -253,6 +339,8 @@ test("deselects batch and bails out after maxFailures when delete button is miss
   assert.equal(env.state.deletedPhotoCount, 0);
   assert.equal(env.state.remainingBatches[0].every((cb) => !cb.checked), true);
   assert.ok(env.logs.some(([level, msg]) => level === "error" && msg.includes("2 consecutive failures")));
+  assert.ok(env.logs.some(([level, msg]) => level === "error" && msg.includes("Tool exited with errors")));
+  assert.equal(env.logs.some(([, msg]) => msg.includes("[SUCCESS]")), false);
 });
 
 test("prevents concurrent execution when already running", async () => {
@@ -287,6 +375,8 @@ test("supports stopping mid-run via window.stopDeleting()", async () => {
 
   assert.ok(env.state.deletedPhotoCount < 6);
   assert.equal(env.windowObj.__googlePhotosDeleterRunning, false);
+  assert.ok(env.logs.some(([level, msg]) => level === "log" && msg.includes("Tool stopped by user")));
+  assert.equal(env.logs.some(([, msg]) => msg.includes("[SUCCESS]")), false);
 });
 
 test("uses fallback delete selector when language-agnostic selector is absent", async () => {
@@ -305,6 +395,158 @@ test("uses fallback delete selector when language-agnostic selector is absent", 
 
   assert.equal(env.state.deletedPhotoCount, 2);
   assert.equal(env.state.deleteButtonClicks, 1);
+});
+
+test("refuses to run on Trash, Bin, and Locked Folder pages", async () => {
+  const source = patchConfig(await fs.readFile(scriptPath, "utf8"), {
+    requireConfirm: false
+  });
+
+  for (const blockedPath of ["/trash", "/bin", "/lockedfolder", "/u/0/trash", "/u/1/lockedfolder"]) {
+    const env = createMockEnvironment({ batches: [3], pathname: blockedPath });
+    await Promise.resolve(vm.runInContext(source, env.context));
+
+    assert.equal(env.state.deletedPhotoCount, 0);
+    assert.equal(env.state.deleteButtonClicks, 0);
+    assert.ok(env.logs.some(([level, msg]) => level === "error" && msg.includes("Refusing to run")));
+  }
+});
+
+test("ignores pre-existing modal and clicks only newly opened confirmation modal", async () => {
+  const source = patchConfig(await fs.readFile(scriptPath, "utf8"), {
+    requireConfirm: false,
+    pollIntervalMs: 5,
+    waitTimeoutMs: 100,
+    postDeleteDelayMs: 5
+  });
+  const env = createMockEnvironment({
+    batches: [2],
+    hasPreExistingModal: true
+  });
+
+  await Promise.resolve(vm.runInContext(source, env.context));
+
+  assert.equal(env.state.preExistingModalClicks, 0);
+  assert.equal(env.state.confirmButtonClicks, 1);
+  assert.equal(env.state.deletedPhotoCount, 2);
+});
+
+test("does not match wildcard Delete buttons when exact Delete selectors are absent", async () => {
+  const source = patchConfig(await fs.readFile(scriptPath, "utf8"), {
+    requireConfirm: false,
+    pollIntervalMs: 5,
+    waitTimeoutMs: 15,
+    maxFailures: 1
+  });
+  const env = createMockEnvironment({
+    batches: [2],
+    onlyWrongDeleteButtons: true
+  });
+
+  await Promise.resolve(vm.runInContext(source, env.context));
+
+  assert.equal(env.state.deleteButtonClicks, 0);
+  assert.equal(env.state.deletedPhotoCount, 0);
+  assert.ok(env.logs.some(([level, msg]) => level === "error" && msg.includes("Delete button not found")));
+});
+
+test("aborts without overshooting when confirm dialog stays open", async () => {
+  const source = patchConfig(await fs.readFile(scriptPath, "utf8"), {
+    maxImageCount: 2,
+    requireConfirm: false,
+    pollIntervalMs: 5,
+    waitTimeoutMs: 25,
+    maxFailures: 3
+  });
+  const env = createMockEnvironment({
+    batches: [2, 2],
+    keepModalOpen: true
+  });
+
+  await Promise.resolve(vm.runInContext(source, env.context));
+
+  assert.equal(env.state.confirmButtonClicks, 1);
+  assert.ok(env.logs.some(([level, msg]) => level === "error" && msg.includes("did not close in time")));
+  assert.ok(env.logs.some(([level, msg]) => level === "error" && msg.includes("Tool exited with errors")));
+});
+
+test("dismisses confirmation modal before deselecting when confirm button is missing", async () => {
+  const source = patchConfig(await fs.readFile(scriptPath, "utf8"), {
+    requireConfirm: false,
+    pollIntervalMs: 5,
+    waitTimeoutMs: 15,
+    maxFailures: 1
+  });
+  const env = createMockEnvironment({
+    batches: [3],
+    hasConfirmButton: false,
+    openModalWithoutConfirm: true
+  });
+
+  await Promise.resolve(vm.runInContext(source, env.context));
+
+  assert.equal(env.state.cancelButtonClicks, 1);
+  assert.equal(env.state.modalOpen, false);
+  assert.equal(env.state.remainingBatches[0].every((cb) => !cb.checked), true);
+  assert.ok(env.logs.some(([level, msg]) => level === "error" && msg.includes("Confirmation button not found")));
+});
+
+test("caps selection per batch using CONFIG.batchSize", async () => {
+  const source = patchConfig(await fs.readFile(scriptPath, "utf8"), {
+    batchSize: 2,
+    requireConfirm: false,
+    pollIntervalMs: 5,
+    waitTimeoutMs: 100,
+    postDeleteDelayMs: 5
+  });
+  const env = createMockEnvironment({ batches: [5] });
+
+  await Promise.resolve(vm.runInContext(source, env.context));
+
+  assert.equal(env.state.deletedPhotoCount, 5);
+  assert.equal(env.state.deleteButtonClicks, 3);
+  assert.equal(env.state.confirmButtonClicks, 3);
+});
+
+test("counts actual checked checkboxes rather than assuming all batch clicks succeeded", async () => {
+  const source = patchConfig(await fs.readFile(scriptPath, "utf8"), {
+    maxImageCount: 3,
+    requireConfirm: false,
+    pollIntervalMs: 5,
+    waitTimeoutMs: 100,
+    postDeleteDelayMs: 5
+  });
+  const env = createMockEnvironment({
+    batches: [5],
+    ignoreClickIndices: [1]
+  });
+
+  await Promise.resolve(vm.runInContext(source, env.context));
+
+  // Batch 1 tries [0,1,2] -> 2 checked (index 1 ignored once); batch 2 selects remaining 1 without overshooting maxImageCount=3.
+  assert.ok(env.logs.some(([level, msg]) => level === "log" && msg.includes("[INFO] 2/3 deleted.")));
+  assert.ok(env.logs.some(([level, msg]) => level === "log" && msg.includes("[INFO] 3/3 deleted.")));
+  assert.equal(env.state.deletedPhotoCount, 3);
+});
+
+test("catches unexpected errors, cleans up globals, and logs error exit", async () => {
+  const source = patchConfig(await fs.readFile(scriptPath, "utf8"), {
+    requireConfirm: false,
+    pollIntervalMs: 5,
+    waitTimeoutMs: 100
+  });
+  const env = createMockEnvironment({
+    batches: [2],
+    throwOnDeleteClick: true
+  });
+
+  await Promise.resolve(vm.runInContext(source, env.context));
+
+  assert.equal(env.windowObj.__googlePhotosDeleterRunning, false);
+  assert.equal(env.windowObj.stopDeleting, undefined);
+  assert.ok(env.logs.some(([level, msg]) => level === "error" && msg.includes("Unexpected error")));
+  assert.ok(env.logs.some(([level, msg]) => level === "error" && msg.includes("Tool exited with errors")));
+  assert.equal(env.logs.some(([, msg]) => msg.includes("[SUCCESS]")), false);
 });
 
 test("generated bookmarklet is valid and stays in sync", async () => {

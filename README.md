@@ -6,7 +6,7 @@
 If you have ever wanted to delete thousands of photos from [Google Photos](https://photos.google.com/) without clicking them one by one, this tool automates selecting visible batches and moving them to Trash while you watch.
 
 > [!IMPORTANT]
-> Deleted photos are moved to **Google Photos Trash**, where they typically remain recoverable for ~60 days. Your Google storage quota is **not** freed until you manually empty the Trash.
+> Deleted library photos are typically moved to **Google Photos Trash** (where Google retains them temporarily—commonly 30–60 days depending on Google Photos' current rules—before permanent deletion). Your Google storage quota is **not** freed until you manually empty the Trash. The script refuses to run on Trash, Bin, or Locked Folder pages where deletions are permanent.
 
 # Getting Started
 Follow the step-by-step instructions below to run the tool.
@@ -61,7 +61,8 @@ _Note: Once signed in, you should see your photo grid._
    ![The Code in Chrome Console](images/code-in-console.jpg)
 
    Optional configuration is inside `CONFIG` at the top of [delete_photos.js](delete_photos.js):
-   - `maxImageCount`: `Infinity` to move all photos to Trash, or a non-negative integer (e.g. `500`) to cap the run.
+   - `maxImageCount`: `Infinity` to delete all visible photos, or a non-negative integer (e.g. `500`) to cap the run.
+   - `batchSize`: maximum number of photos selected and deleted per batch (default `200`).
    - `dryRun`: set to `true` to select and preview the first batch without deleting anything.
    - `requireConfirm`: `true` by default; prompts with a confirmation dialog before deleting.
    - `pollIntervalMs` / `waitTimeoutMs` / `postDeleteDelayMs`: polling and settle timings in milliseconds.
@@ -97,7 +98,7 @@ _Note: Once signed in, you should see your photo grid._
    - If the script exits after network delays, you can safely re-run it in the same console by pressing **Up Arrow** then **Enter**.
 
 3) **I accidentally deleted photos I wanted to keep.**
-   - Open **Trash** in Google Photos to restore them before the ~60-day retention window expires.
+   - Open **Trash** in Google Photos to restore them before Google's Trash retention window expires.
 
 # Development
 
