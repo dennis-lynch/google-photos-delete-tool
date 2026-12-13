@@ -3,106 +3,110 @@
 **You can support my work by donating to: https://ko-fi.com/mrishab**
 
 # Google Photos Delete All Tool
-If you have ever wanted to delete your thousands of photos from the [Google Photos](https://photos.google.com/) but failed to find an easy way to do so, then this is the tool for you. This script goes through all your photos in Google Photos app on the desktop and deletes them. You can visually see the process while it happens!
+If you have ever wanted to delete thousands of photos from [Google Photos](https://photos.google.com/) without clicking them one by one, this tool automates selecting visible batches and moving them to Trash while you watch.
+
+> [!IMPORTANT]
+> Deleted photos are moved to **Google Photos Trash**, where they typically remain recoverable for ~60 days. Your Google storage quota is **not** freed until you manually empty the Trash.
 
 # Getting Started
 Follow the step-by-step instructions below to run the tool.
 
 ## Prerequisites
-- A fairly recent version of a modern web browser. This script has not been tested with any browser other than Google Chrome `Version 71.0.3578.98`. You can [download the latest version of the Google Chrome browser here](https://www.google.com/chrome/). However, you can still use it with any modern browser, like, [Firefox](https://www.mozilla.org/en-US/firefox/download/thanks/) or [IE Edge](https://www.microsoft.com/en-ca/windows/microsoft-edge).
-
-- Use the [english language version of Google Photos](https://photos.google.com/?hl=en).
+- A modern desktop web browser (Google Chrome, Microsoft Edge, Mozilla Firefox, etc.).
+- A Google account with photos in [Google Photos](https://photos.google.com/). (The primary delete button selector is language-agnostic; English UI at `https://photos.google.com/?hl=en` also enables the `aria-label="Delete"` fallback.)
 
 ## Assumptions
-The manual steps assume that these steps are performed on the Google Chrome Browser. If you're using a different browser, the steps still remain the same, however, the keyboard shortcuts or browser specific keywords may not be same for you, as described below.
+The steps below describe Google Chrome on desktop. Other modern browsers work similarly, though menu names and shortcuts may differ slightly.
 
-## Steps
+## Option A: Run from Developer Tools Console
 1) [Login into your Google Account](https://accounts.google.com/ServiceLogin).
 
 ![Google Account Sign-in Page](images/google-signin-page.jpg)
 
-2) Go to [Google Photos](https://photos.google.com/?hl=en)
+2) Go to [Google Photos](https://photos.google.com/).
 
 ![Google Photos Page](images/google-photos-page.jpg)
 
-_Note: If you're logged into Google, you will see your images._
-_Note: You must login into English language version of Google Photo_
+_Note: Once signed in, you should see your photo grid._
 
-3) Disable image loading for Google Photos on your browser to avoid high cpu,ram and network usage
+3) **(Optional) Disable image loading** for Google Photos in your browser to reduce CPU, RAM, and network usage:
 
    - **On Chrome**
 
-      1) Click on the site padlock ( the lock icon along the url bar) -> Site settings
+      1) Click the site settings icon to the left of the URL bar -> **Site settings**.
 
-      2) Block images in the Permissions for the website
+      2) Set **Images** to **Block**.
 
-     ![Google Chrome Right Click Pop-up Menu](images/image_block.png)
+     ![Google Chrome Site Settings Menu](images/image_block.png)
 
-      3) Reload Google Photos
+      3) Reload Google Photos.
 
+4) Open Developer Tools using any of these options:
 
-4) Open Developer Tools. You can do so by following either of the three options
-
-   - **Keyboard Shortcut**
-
-     Press the three keys together in the sequence - `CTRL + SHIFT + I`
-
-   - **From the Page**
-
-     Right click on an empty area with your mouse and select `Inspect` (last option)
+   - **Keyboard Shortcut**: `Ctrl + Shift + I` (Windows/Linux) or `Cmd + Option + I` (Mac).
+   - **From the Page**: Right-click an empty area and select **Inspect**.
 
      ![Google Chrome Right Click Pop-up Menu](images/chrome-popup-menu.jpg)
 
-   - **From Menu**
-
-      1) Click on the menu button ![Google Chrome Menu Icon](images/chrome-menu-icon.jpg) on Google Chrome (By default, the button is present on the top right corner of the window).
-
-      2) Select `More tools`.
-
-      3) Select `Developer tools`.
+   - **From Menu**: Click ![Google Chrome Menu Icon](images/chrome-menu-icon.jpg) -> **More tools** -> **Developer tools**.
 
      ![Google Chrome Menu Developer Tools](images/chrome-menu-popup.jpg)
 
-5) After opening the developer tools, click on the `Console` tab.
+5) Click the **Console** tab.
    ![Google Chrome Console on Google Photos page](images/chrome-console.jpg)
 
-   Note: _This console lets you run custom code, like this tool! You can learn about it on [Google Console page](https://developers.google.com/web/tools/chrome-devtools/console/)_.
+   _If Chrome displays a pasting warning the first time you use DevTools Console, type `allow pasting` and press **Enter** before pasting any script. Only run code you have reviewed and understand._
 
-   *You will see a warning from Google to stay cautious. If you run code in this console that's malicious, you could be hacked. Therefore, make sure that you only run the code that you understand.*
-
-6) Copy all the code in the file [delete_photos.js](delete_photos.js) and paste it in the console.
+6) Copy the code from [delete_photos.js](delete_photos.js) and paste it into the console.
    ![The Code in Chrome Console](images/code-in-console.jpg)
 
-   Note: The script allows you to delete all photos or any number of photos. To delete a specific number of photos, change the value of `maxImageCount` as provided in the [example](delete_photos.js#L3).
+   Optional configuration is inside `CONFIG` at the top of [delete_photos.js](delete_photos.js):
+   - `maxImageCount`: `Infinity` to move all photos to Trash, or a non-negative integer (e.g. `500`) to cap the run.
+   - `dryRun`: set to `true` to select and preview the first batch without deleting anything.
+   - `requireConfirm`: `true` by default; prompts with a confirmation dialog before deleting.
+   - `pollIntervalMs` / `waitTimeoutMs` / `postDeleteDelayMs`: polling and settle timings in milliseconds.
+   - `maxFailures`: stops automatically after this many consecutive failed batches (default `3`).
 
-7) Hit **ENTER** button after pasting the script in the console. The script will start running upon hitting ENTER key.
+7) Press **Enter** to start. Confirm the prompt (if `requireConfirm` is `true`) and leave the tab visible while it runs.
 
-8) Done! Now, you should see the script delete all your photos in the batch
+8) To stop early at any time without closing the tab, run `window.stopDeleting()` in the console.
 
-# Go Faster Option
+## Option B: Run as a Bookmarklet
+[delete_photos.bookmarklet.js](delete_photos.bookmarklet.js) is a minified, URL-encoded bookmarklet generated directly from [delete_photos.js](delete_photos.js).
 
-Script selects and deletes photos in batches based on what can be seen in the browser at one time. To increase the amount of photos that can be seen at once, and therefore deleted per batch, zoom out.
+1) Create a new bookmark in your browser.
+2) Copy the entire single line from [delete_photos.bookmarklet.js](delete_photos.bookmarklet.js) and paste it into the bookmark's **URL** field.
+3) Open [Google Photos](https://photos.google.com/) and click the bookmark to run.
 
-    - **Chrome on Windows and Linux**
+# Go Faster & Reliability Tips
 
-        Control-Minus to zoom out.
+- **Keep the tab in the foreground:** Browsers heavily throttle JavaScript timers in background or minimized tabs. Keep the Google Photos window active/visible while deleting.
+- **Zoom out to delete larger batches:** The script selects checkboxes currently rendered in the viewport. Zooming out increases the number of photos deleted per cycle:
+  - Windows / Linux: `Ctrl + -`
+  - Mac: `Cmd + -`
+- **Block images** (Step 3 above) to avoid decoding thousands of thumbnails.
 
-    - **Chrome on Mac**
+# Debugging & FAQs
 
-        Command-Minus to zoom out.
+1) **The script stops with `[ERROR] Delete button not found` or `Confirmation button not found`.**
+   - On a slow connection, increase `CONFIG.waitTimeoutMs` (default `20000`) and `CONFIG.postDeleteDelayMs` (default `500`) in [delete_photos.js](delete_photos.js).
+   - Google Photos periodically updates its DOM classes/attributes. If selectors break, check and update `ELEMENT_SELECTORS` at the top of [delete_photos.js](delete_photos.js).
 
-# Debugging
+2) **It checks and unchecks photos, or stops early.**
+   - Make sure you are on the main photo grid (`https://photos.google.com/?hl=en`) and no modal or search filter is blocking selection.
+   - If the script exits after network delays, you can safely re-run it in the same console by pressing **Up Arrow** then **Enter**.
 
-The script may not work as expected in case your internet speed is considerably slow. In that case, you may want to increase the `DELETE_DELAY_CYCLE` by few thousands of milliseconds. This is to ensure that the page has refreshed before the tool tries to delete the images again.
+3) **I accidentally deleted photos I wanted to keep.**
+   - Open **Trash** in Google Photos to restore them before the ~60-day retention window expires.
 
-# FAQs
+# Development
 
-1) It checks and unchecks the photos, but doesn't delete them.
-   - Use the [english language version of Google Photos](https://photos.google.com/?hl=en) and run the tool again.
+[delete_photos.js](delete_photos.js) is the single source of truth; [delete_photos.bookmarklet.js](delete_photos.bookmarklet.js) is generated from it.
 
-2) It stops after deleting some images.
-   - Increase the `DELETE_DELAY_CYCLE` by thousands of milliseconds as described in the [Debugging section](#Debugging).
-
-3) There was a delay in loading images and the tool exited.
-    - In case this happens, you can simply paste the script again and hit enter. The script will continue doing the operation.
-    If you're using, you wouldn't have to copy and paste again. If you press the up arrow key, it will load the last command that you ran in the console. Hit ENTER key and the script will start again.
+```sh
+npm install
+npm run lint
+npm run build:bookmarklet
+npm run check:bookmarklet
+npm test
+```
