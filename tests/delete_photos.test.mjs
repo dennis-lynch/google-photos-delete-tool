@@ -21,20 +21,26 @@ function createMockEnvironment({
   putFallbackFirstInDom = false,
   onlyWrongDeleteButtons = false,
   hasConfirmButton = true,
+  hasCancelButton = true,
   hasPreExistingModal = false,
   openModalWithoutConfirm = false,
   confirmDialogResult = true,
   keepModalOpen = false,
+  preSelectedIndices = [],
   ignoreClickIndices = [],
-  throwOnDeleteClick = false
+  ignoreDeselectIndices = [],
+  throwOnDeleteClick = false,
+  closeModalOnEscape = false
 } = {}) {
   const logs = [];
+  const preSelectedSet = new Set(preSelectedIndices);
   const ignoredSet = new Set(ignoreClickIndices);
+  const ignoreDeselectSet = new Set(ignoreDeselectIndices);
   const state = {
-    remainingBatches: batches.map((count) =>
+    remainingBatches: batches.map((count, batchIdx) =>
       Array.from({ length: count }, (_, idx) => ({
         id: `photo-${idx}`,
-        checked: false,
+        checked: batchIdx === 0 && preSelectedSet.has(idx),
         connected: true,
         get isConnected() {
           return this.connected;
@@ -46,8 +52,12 @@ function createMockEnvironment({
           return null;
         },
         click() {
-          if (ignoredSet.has(idx)) {
+          if (!this.checked && ignoredSet.has(idx)) {
             ignoredSet.delete(idx);
+            return;
+          }
+          if (this.checked && ignoreDeselectSet.has(idx)) {
+            ignoreDeselectSet.delete(idx);
             return;
           }
           this.checked = !this.checked;
@@ -58,6 +68,7 @@ function createMockEnvironment({
     deleteButtonClicks: 0,
     confirmButtonClicks: 0,
     cancelButtonClicks: 0,
+    escapeDispatches: 0,
     preExistingModalClicks: 0,
     deletedPhotoCount: 0,
     confirmPrompts: 0
@@ -69,12 +80,24 @@ function createMockEnvironment({
     id: "pre-existing-modal",
     getAttribute() {
       return null;
+    },
+    dispatchEvent() {
+      return true;
     }
   };
   const deleteModal = {
     id: "delete-modal",
     getAttribute() {
       return null;
+    },
+    dispatchEvent(event) {
+      if (event?.key === "Escape") {
+        state.escapeDispatches += 1;
+        if (closeModalOnEscape) {
+          state.modalOpen = false;
+        }
+      }
+      return true;
     }
   };
 
@@ -165,9 +188,18 @@ function createMockEnvironment({
         ];
       }
       if (isCancelSelector(selector)) {
-        return state.modalOpen ? [cancelBtn] : [];
+        return state.modalOpen && hasCancelButton ? [cancelBtn] : [];
       }
       return [];
+    },
+    dispatchEvent(event) {
+      if (event?.key === "Escape") {
+        state.escapeDispatches += 1;
+        if (closeModalOnEscape) {
+          state.modalOpen = false;
+        }
+      }
+      return true;
     },
     querySelector(selector) {
       const anyChecked = currentCheckboxes().some((cb) => cb.checked);
@@ -201,7 +233,7 @@ function createMockEnvironment({
       }
 
       if (isCancelSelector(selector)) {
-        return state.modalOpen ? cancelBtn : null;
+        return state.modalOpen && hasCancelButton ? cancelBtn : null;
       }
 
       return null;
@@ -227,6 +259,12 @@ function createMockEnvironment({
     setTimeout,
     clearTimeout,
     Date,
+    KeyboardEvent: class KeyboardEvent {
+      constructor(type, init = {}) {
+        this.type = type;
+        Object.assign(this, init);
+      }
+    },
     Promise,
     Array,
     Number,
@@ -547,6 +585,72 @@ test("catches unexpected errors, cleans up globals, and logs error exit", async 
   assert.ok(env.logs.some(([level, msg]) => level === "error" && msg.includes("Unexpected error")));
   assert.ok(env.logs.some(([level, msg]) => level === "error" && msg.includes("Tool exited with errors")));
   assert.equal(env.logs.some(([, msg]) => msg.includes("[SUCCESS]")), false);
+});
+
+test("refuses to run if photos are already pre-selected at startup", async () => {
+  const source = patchConfig(await fs.readFile(scriptPath, "utf8"), {
+    maxImageCount: 2,
+    requireConfirm: true,
+    pollIntervalMs: 5,
+    waitTimeoutMs: 100
+  });
+  const env = createMockEnvironment({
+    batches: [5],
+    preSelectedIndices: [0, 1, 2]
+  });
+
+  await Promise.resolve(vm.runInContext(source, env.context));
+
+  assert.equal(env.state.confirmPrompts, 0);
+  assert.equal(env.state.deletedPhotoCount, 0);
+  assert.equal(env.state.deleteButtonClicks, 0);
+  assert.equal(env.windowObj.__googlePhotosDeleterRunning, undefined);
+  assert.ok(env.logs.some(([level, msg]) => level === "error" && msg.includes("3 pre-selected photo(s)")));
+});
+
+test("aborts if a failed batch leaves checkboxes selected before next batch", async () => {
+  const source = patchConfig(await fs.readFile(scriptPath, "utf8"), {
+    maxImageCount: 2,
+    requireConfirm: false,
+    pollIntervalMs: 5,
+    waitTimeoutMs: 15,
+    maxFailures: 3
+  });
+  const env = createMockEnvironment({
+    batches: [4],
+    hasDeleteButton: false,
+    ignoreDeselectIndices: [0]
+  });
+
+  await Promise.resolve(vm.runInContext(source, env.context));
+
+  assert.equal(env.state.deletedPhotoCount, 0);
+  assert.equal(env.windowObj.__googlePhotosDeleterRunning, false);
+  assert.ok(env.logs.some(([level, msg]) => level === "error" && msg.includes("1 selected photo(s) before starting the next batch")));
+  assert.ok(env.logs.some(([level, msg]) => level === "error" && msg.includes("Tool exited with errors")));
+});
+
+test("dismisses confirmation modal via Escape when cancel button is absent", async () => {
+  const source = patchConfig(await fs.readFile(scriptPath, "utf8"), {
+    requireConfirm: false,
+    pollIntervalMs: 5,
+    waitTimeoutMs: 15,
+    maxFailures: 1
+  });
+  const env = createMockEnvironment({
+    batches: [2],
+    hasConfirmButton: false,
+    hasCancelButton: false,
+    openModalWithoutConfirm: true,
+    closeModalOnEscape: true
+  });
+
+  await Promise.resolve(vm.runInContext(source, env.context));
+
+  assert.equal(env.state.cancelButtonClicks, 0);
+  assert.equal(env.state.escapeDispatches, 1);
+  assert.equal(env.state.modalOpen, false);
+  assert.equal(env.state.remainingBatches[0].every((cb) => !cb.checked), true);
 });
 
 test("generated bookmarklet is valid and stays in sync", async () => {

@@ -72,6 +72,40 @@
         return;
     }
 
+    const queryFirst = (selectors) => {
+        for (const selector of selectors) {
+            const element = document.querySelector(selector);
+            if (element) {
+                return element;
+            }
+        }
+        return null;
+    };
+
+    const queryAllFirst = (selectors) => {
+        for (const selector of selectors) {
+            const elements = Array.from(document.querySelectorAll(selector));
+            if (elements.length > 0) {
+                return elements;
+            }
+        }
+        return [];
+    };
+
+    const countCheckedCheckboxes = () =>
+        queryAllFirst(ELEMENT_SELECTORS.checkboxes)
+            .filter((el) => el.getAttribute("aria-checked") === "true")
+            .length;
+
+    const preSelectedAtStart = countCheckedCheckboxes();
+    if (preSelectedAtStart > 0) {
+        console.error(
+            `[ERROR] Found ${preSelectedAtStart} pre-selected photo(s). ` +
+            "Clear the existing selection before running so unintended photos are not deleted."
+        );
+        return;
+    }
+
     const targetLabel = maxCount === Infinity ? "ALL" : String(maxCount);
 
     if (!CONFIG.dryRun && CONFIG.requireConfirm && typeof window.confirm === "function") {
@@ -93,26 +127,6 @@
 
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-    const queryFirst = (selectors) => {
-        for (const selector of selectors) {
-            const element = document.querySelector(selector);
-            if (element) {
-                return element;
-            }
-        }
-        return null;
-    };
-
-    const queryAllFirst = (selectors) => {
-        for (const selector of selectors) {
-            const elements = Array.from(document.querySelectorAll(selector));
-            if (elements.length > 0) {
-                return elements;
-            }
-        }
-        return [];
-    };
-
     const waitFor = async (predicate, timeoutMs = CONFIG.waitTimeoutMs, { ignoreStop = false } = {}) => {
         const deadline = Date.now() + timeoutMs;
         while (ignoreStop || !stopped) {
@@ -130,31 +144,18 @@
 
     const getOpenModals = () =>
         Array.from(document.querySelectorAll('div[aria-modal="true"]'))
-            .filter((modal) => modal.getAttribute?.("aria-hidden") !== "true");
+            .filter((modal) => modal.getAttribute("aria-hidden") !== "true");
 
     const findButtonInNewModal = (selectors, preExistingModals) => {
-        const openModals = getOpenModals();
         for (const selector of selectors) {
             const matches = Array.from(document.querySelectorAll(selector));
             for (const button of matches) {
                 if (button.disabled) {
                     continue;
                 }
-                const modal = button.closest?.('div[aria-modal="true"]');
-                if (modal) {
-                    if (!preExistingModals.has(modal) && modal.getAttribute?.("aria-hidden") !== "true") {
-                        return button;
-                    }
-                } else if (preExistingModals.size === 0) {
+                const modal = button.closest('div[aria-modal="true"]');
+                if (modal && !preExistingModals.has(modal) && modal.getAttribute("aria-hidden") !== "true") {
                     return button;
-                }
-            }
-
-            // Minimal mock fallback when querySelectorAll doesn't track modal elements.
-            if (matches.length === 0 && openModals.length === 0 && preExistingModals.size === 0) {
-                const fallback = document.querySelector(selector);
-                if (fallback && !fallback.disabled) {
-                    return fallback;
                 }
             }
         }
@@ -189,7 +190,7 @@
 
         if (typeof KeyboardEvent === "function") {
             const target = getOpenModals().find((modal) => !preExistingModals.has(modal)) || document;
-            target.dispatchEvent?.(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
+            target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
             const closed = await waitFor(
                 () => !isConfirmationOpen(preExistingModals),
                 Math.min(2000, CONFIG.waitTimeoutMs),
@@ -210,11 +211,6 @@
             }
         }
     };
-
-    const countCheckedCheckboxes = () =>
-        queryAllFirst(ELEMENT_SELECTORS.checkboxes)
-            .filter((el) => el.getAttribute("aria-checked") === "true")
-            .length;
 
     const run = async () => {
         let deletedCount = 0;
@@ -242,6 +238,16 @@
                     } else {
                         console.log("[INFO] No more images to delete.");
                     }
+                    break;
+                }
+
+                const leftoverSelected = countCheckedCheckboxes();
+                if (leftoverSelected > 0) {
+                    console.error(
+                        `[ERROR] Found ${leftoverSelected} selected photo(s) before starting the next batch; ` +
+                        "stopping to avoid deleting or counting unintended items."
+                    );
+                    aborted = true;
                     break;
                 }
 
